@@ -104,11 +104,15 @@ flowchart TD
   BE --> BE2[".claude/<br/>settings.local.json<br/>siblings → ../frontend"]
 ```
 
-Each worktree also gets a one-line `.envrc` holding `source_up_if_exists`, so
-the group's exports reach it.
-
-Each worktree also gets a one-line `.envrc` holding `source_up_if_exists`, so
-the group's exports reach it.
+A worktree without its own `.envrc` picks up the group's automatically (direnv
+walks up). If the repo does have one, it needs `source_up_if_exists` to chain
+to the group's; when that line is missing, the tool prepends it. A tracked
+`.envrc` patched this way is marked `skip-worktree` in that worktree's own
+index, so the patch never shows up in `git status` or diffs, and the source
+checkout is unaffected. The catch: real edits to that file are hidden too, and
+a rebase, merge or checkout that changes `.envrc` refuses to run until you
+`git update-index --no-skip-worktree .envrc` and restore it. `worktrees status`
+lists skipped files so this doesn't go unnoticed.
 
 Desktop is the default home for groups so they're visible, easy to clean up,
 and survive reboots. Override with `$WORKTREES_DIR`.
@@ -358,16 +362,9 @@ checkouts.
 
 A linked worktree's `info/exclude` is **not** worktree-local — git reads it
 from `$GIT_COMMON_DIR`, shared with the source — so it can't be used to hide
-`.claude/` from `git status`. Instead, the dirty check filters two things the
-tool created itself:
-
-- `?? .claude/`
-- `?? .envrc`, but **only** while it's still exactly the one-line
-  `source_up_if_exists` stub the tool writes. Add anything to it and it counts
-  as your work again.
-
-Without that filter, every worktree of a repo that doesn't already track those
-files would read as permanently dirty, and `rm` would always demand
+`.claude/` from `git status`. Instead, the dirty check filters out
+`?? .claude/`. Without that filter, every worktree of a repo that doesn't
+already track it would read as permanently dirty, and `rm` would always demand
 `--force-rm-worktree`.
 
 ### What gets copied
@@ -511,8 +508,9 @@ Stdout stays clean, so `worktrees ls | fzf` never sees it. Triggers: someone
 or an orphaned admin entry.
 
 `status` (alias `st`) lists the repos in a group that need attention —
-uncommitted changes, unpushed commits, or both — and exits 1 if any do.
-Defaults to the group you're standing in.
+uncommitted changes, unpushed commits, or both — and exits 1 if any do. It
+also lists `skip-worktree` files (see the `.envrc` patch above), without
+affecting the exit code. Defaults to the group you're standing in.
 
 `rm` is a two-step cleanup:
 

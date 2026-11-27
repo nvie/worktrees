@@ -372,8 +372,7 @@ current_repo() {
 # root is not a repo, so `git` there reports whatever enclosing repo happens
 # to exist (~/Desktop lives inside a dotfiles repo on this machine), and the
 # prompt shows a branch that has nothing to do with the group. The group's
-# .envrc still loads from a repo below it, via the source_up_if_exists stub
-# ensure_source_up writes.
+# .envrc still loads from a repo below it (see ensure_source_up).
 group_landing_dir() {
   local name="$1" repo first
   if repo=$(current_repo); then
@@ -547,30 +546,28 @@ write_envrc_if_missing() {
   } > "$target"
 }
 
-# Each worktree-level `.envrc` needs `source_up_if_exists` so direnv inherits
-# the group's WORKTREE_GROUP/WORKTREE_ROOT exports when you `cd` into a child
-# repo. If the source repo's `.envrc` already has the line, this is a no-op.
-# Otherwise we patch the worktree copy in place — left as an uncommitted local
-# change so the user can decide whether to upstream it. `worktrees status`
-# will surface it as dirty until then; that's fine.
+# A worktree-level `.envrc` must call `source_up_if_exists`, or direnv stops
+# there and never loads the group's WORKTREE_GROUP/WORKTREE_ROOT exports. A
+# worktree without one needs nothing: direnv walks up to the group's `.envrc`.
+# When the line is missing we prepend it, and if the file is tracked, mark it
+# skip-worktree so the patch stays out of `git status` and diffs. The skip bit
+# lives in the worktree's own index, so the source checkout is unaffected.
+# `worktrees status` lists skipped files, since real edits to them are hidden
+# too.
 ensure_source_up() {
   local wt="$1"
   local envrc="$wt/.envrc"
-  local touched=0
 
-  if [[ ! -f "$envrc" ]]; then
-    printf 'source_up_if_exists\n' > "$envrc"
-    touched=1
-  elif ! grep -qE '^[[:space:]]*source_up(_if_exists)?\b' "$envrc"; then
-    local tmp; tmp=$(mktemp)
-    { printf 'source_up_if_exists\n'; cat "$envrc"; } > "$tmp"
-    mv "$tmp" "$envrc"
-    touched=1
-  fi
+  [[ -f "$envrc" ]] || return 0
+  grep -qE '^[[:space:]]*source_up(_if_exists)?\b' "$envrc" && return 0
 
-  if (( touched == 1 )); then
-    direnv allow "$envrc" >/dev/null 2>&1 || true
+  local tmp; tmp=$(mktemp)
+  { printf 'source_up_if_exists\n'; cat "$envrc"; } > "$tmp"
+  mv "$tmp" "$envrc"
+  if git -C "$wt" ls-files --error-unmatch -- .envrc >/dev/null 2>&1; then
+    git -C "$wt" update-index --skip-worktree -- .envrc
   fi
+  direnv allow "$envrc" >/dev/null 2>&1 || true
 }
 
 write_claude_md_if_missing() {
@@ -2004,6 +2001,9 @@ picker_loop() {
 #                             unmerged work
 #                 (same set that blocks `rm` without --force-rm-branch)
 #
+# Also lists skip-worktree files (see ensure_source_up), whose changes git
+# hides. Informational only: they don't affect the exit code.
+#
 # Defaults to the group inferred from $WORKTREE_GROUP (set by the group's
 # .envrc). Exits 0 if every repo is clean on both axes, 1 if any aren't.
 
@@ -2016,18 +2016,21 @@ cmd_status() {
   local dirty unmerged
   dirty=$(group_dirty_repos "$name")
   unmerged=$(group_unmerged_repos "$name")
-  [[ -z "$dirty" && -z "$unmerged" ]] && return 0
 
-  local repo flags
+  local repo flags skipped
   for repo in "${REPOS[@]}"; do
+    [[ -d "$group/$repo" ]] || continue
     flags=""
     grep -qFx -- "$repo" <<< "$dirty"    && flags="has uncommitted changes"
     if grep -qFx -- "$repo" <<< "$unmerged"; then
       [[ -n "$flags" ]] && flags+=", has unpushed commits" || flags="has unpushed commits"
     fi
     [[ -n "$flags" ]] && printf '%s: %s\n' "$repo" "$flags"
+    while IFS= read -r skipped; do
+      printf '%s: %s is skip-worktree, its changes are hidden from git\n' "$repo" "$skipped"
+    done < <(git -C "$group/$repo" ls-files -v 2>/dev/null | sed -n 's/^S //p')
   done
-  return 1
+  [[ -z "$dirty" && -z "$unmerged" ]]
 }
 
 
@@ -2167,26 +2170,17 @@ cmd_prune() {
 # Print the names of repos in <group> whose worktrees have uncommitted changes,
 # one per line. Empty output ⇒ everything is clean. Shared by `status` and `rm`.
 #
-# Two things this tool creates itself are filtered out, because otherwise every
-# worktree of a repo that doesn't already carry them reads as permanently dirty
-# and `rm` would always demand --force-rm-worktree:
-#
-#   .claude/   written by setup_claude_config; can't be hidden via info/exclude,
-#              which git reads from $GIT_COMMON_DIR, shared with the source
-#   .envrc     written by ensure_source_up, but only when it is still exactly
-#              the one-line stub we wrote. Add anything to it and it counts
-#              again, because then it's your work.
+# `.claude/` is filtered out: setup_claude_config writes it, and it can't be
+# hidden via info/exclude, which git reads from $GIT_COMMON_DIR, shared with
+# the source. Otherwise every worktree of a repo that doesn't already carry it
+# reads as permanently dirty and `rm` would always demand --force-rm-worktree.
 group_dirty_repos() {
   local name="$1"
   local group; group=$(group_dir "$name")
-  local repo wt porcelain filter
+  local repo wt porcelain
   while IFS= read -r repo; do
     wt="$group/$repo"
-    filter='^\?\? \.claude/$'
-    if [[ "$(cat "$wt/.envrc" 2>/dev/null)" == "source_up_if_exists" ]]; then
-      filter+='|^\?\? \.envrc$'
-    fi
-    porcelain=$(git -C "$wt" status --porcelain 2>/dev/null | grep -vE "$filter" || true)
+    porcelain=$(git -C "$wt" status --porcelain 2>/dev/null | grep -vE '^\?\? \.claude/$' || true)
     [[ -n "$porcelain" ]] && printf '%s\n' "$repo"
   done < <(group_repos "$name")
   return 0
