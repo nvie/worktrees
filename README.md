@@ -514,8 +514,8 @@ affecting the exit code. Defaults to the group you're standing in.
 
 `rm` is a two-step cleanup:
 
-1. Move the group dir to the macOS Trash (one item, uncommitted changes
-   included) and unregister its `git worktree` admin entries in every source
+1. Permanently delete the group dir (`rm -rf`, uncommitted changes included)
+   and unregister its `git worktree` admin entries in every source
    repo.
 2. Delete the branches those worktrees were on, printing each tip SHA
    (`deleted branch foo (was 1a2b3c4d5e6f)`) so `git branch foo <sha>` brings
@@ -569,12 +569,12 @@ merged, so it's pre-checked too.
 **`rm` is idempotent.** If some repos are healthy and others are half-removed,
 re-running picks up where the last run left off:
 
-| State          | Dir | Admin | Action                                       |
-| -------------- | --- | ----- | -------------------------------------------- |
-| `HEALTHY`      | ✓   | ✓     | Trash + drop admin entry + delete branch     |
-| `DIR_ONLY`     | ✓   | ✗     | Trash + skip branch (no evidence)            |
-| `ORPHAN_ADMIN` | ✗   | ✓     | drop admin entry + delete branch             |
-| `GONE`         | ✗   | ✗     | nothing                                      |
+| State          | Dir | Admin | Action                                        |
+| -------------- | --- | ----- | --------------------------------------------- |
+| `HEALTHY`      | ✓   | ✓     | delete dir + drop admin entry + delete branch |
+| `DIR_ONLY`     | ✓   | ✗     | delete dir + skip branch (no evidence)        |
+| `ORPHAN_ADMIN` | ✗   | ✓     | drop admin entry + delete branch              |
+| `GONE`         | ✗   | ✗     | nothing                                       |
 
 `prune` is the deferred step 2: "I deleted a group's directory by hand, now
 finish the cleanup". Before delegating to `git worktree prune` (which _destroys_

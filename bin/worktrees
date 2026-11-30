@@ -1426,7 +1426,7 @@ confirm_remove() {
   header=$(
     printf '%s⚠  Remove worktree group %s%s%s%s\n\n' \
       "$P_RED$P_BOLD" "$P_YELLOW$name" "$P_RESET" "$P_RED$P_BOLD" "$P_RESET"
-    printf '%s   Moves the group dir to the Trash and deletes its branches.%s\n' \
+    printf '%s   Deletes the group dir (rm -rf) and its branches.%s\n' \
       "$P_DIM" "$P_RESET"
   )
   _tty_clear
@@ -1455,7 +1455,7 @@ confirm_remove() {
   if [[ -n "$dirty" ]]; then
     body+=$(
       printf '\n  %sUncommitted changes%s in: %s\n' "$P_YELLOW$P_BOLD" "$P_RESET" "$(echo $dirty)"
-      printf '  Remove anyway? They stay recoverable from the Trash. %s[y/N]%s ' "$P_BOLD" "$P_RESET"
+      printf '  Remove anyway? They will be lost for good. %s[y/N]%s ' "$P_BOLD" "$P_RESET"
     )
     paint "$body"
     _read_key
@@ -1603,8 +1603,8 @@ cleanup_flow() {
         paint "$(
           printf '%s⚠  These checked groups would lose work:%s\n\n' "$P_RED$P_BOLD" "$P_RESET"
           printf '%s\n' "$risky"
-          printf '  Uncommitted changes stay recoverable from the Trash; unmerged\n'
-          printf '  commits have their SHAs shown so you can restore them.\n\n'
+          printf '  Uncommitted changes will be lost for good; unmerged commits\n'
+          printf '  have their SHAs shown so you can restore them.\n\n'
           printf '  Remove anyway? %s[y/N]%s ' "$P_BOLD" "$P_RESET"
         )"
         _read_key
@@ -1655,7 +1655,7 @@ print_rm_journal() {
     printf '%sRemoved this session:%s\n' "$bold" "$reset"
     while IFS=$'\t' read -r kind a b c d; do
       case "$kind" in
-        trash)  printf '  %s → Trash\n' "${a/#$HOME/\~}" ;;
+        dir)    printf '  %s deleted\n' "${a/#$HOME/\~}" ;;
         branch) printf '  %s: deleted branch %s (was %s)   %sgit -C %s branch %s %s%s\n' \
                   "$a" "$b" "${c:0:12}" "$dim" "${d/#$HOME/\~}" "$b" "$c" "$reset" ;;
       esac
@@ -1825,7 +1825,7 @@ _picker_done() {
 
 # The group the shell sits in, and the source checkout counterpart to fall back
 # to when the picker removes it. Captured once at startup, while the cwd still
-# exists: once the group is in the Trash, the repo you were in can no longer
+# exists: once the group dir is deleted, the repo you were in can no longer
 # be derived from it.
 PICKER_GROUP_DIR=""
 PICKER_SOURCE_DIR=""
@@ -2259,7 +2259,7 @@ worktree_admin_dir() {
 
 # When set (by the picker), every removal appends a line to this file so the
 # session can recap them on exit: "branch\t<repo>\t<branch>\t<sha>\t<src>" or
-# "trash\t<path>".
+# "dir\t<path>".
 RM_JOURNAL="${RM_JOURNAL:-}"
 
 journal() {
@@ -2270,12 +2270,12 @@ journal() {
   return 0
 }
 
-# Move <path> to the macOS Trash instead of deleting it, so a removed
-# worktree, uncommitted changes included, can still be put back.
-trash_path() {
+# Permanently delete directory <path>.
+remove_path() {
   local path="$1"
-  trash "$path" >/dev/null || return 1
-  journal trash "$path"
+  [[ -n "$path" ]] || return 1
+  rm -rf -- "$path" || return 1
+  journal dir "$path"
 }
 
 # Delete branch <b> in <repo>'s source, reporting its tip SHA so it can be
@@ -2354,7 +2354,7 @@ branch_squash_merged() {
 # ─── Subcommand: rm ─────────────────────────────────────────────────────────
 #
 # Two-step cleanup with idempotent recovery:
-#   1. Move the group dir ~/Desktop/worktrees/<name>/ to the Trash and
+#   1. Delete the group dir ~/Desktop/worktrees/<name>/ (rm -rf) and
 #      unregister its worktrees
 #   2. Delete the corresponding branches in each source repo, reporting each
 #      tip SHA so it can be restored
@@ -2386,8 +2386,6 @@ cmd_rm() {
   [[ -n "$name" ]] || die "Usage: worktrees rm <name> [--force-rm-worktree] [--force-rm-branch]"
 
   local group; group=$(group_dir "$name")
-  command -v trash >/dev/null \
-    || die "\`trash\` not found (ships with macOS 15+); refusing to delete worktrees permanently."
 
   # Per-repo state + admin-branch.
   local repo i state branch
@@ -2450,11 +2448,11 @@ cmd_rm() {
     fi
   fi
 
-  # Execute. The whole group dir goes to the Trash as one item first, so a
-  # failure there aborts before any branch is touched.
+  # Execute. The group dir is deleted first, so a failure there aborts before
+  # any branch is touched.
   if [[ -d "$group" ]]; then
-    step "moving ${group/#$HOME/\~} to Trash"
-    trash_path "$group" || die "Failed to move $group to Trash — nothing removed."
+    step "deleting ${group/#$HOME/\~}"
+    remove_path "$group" || die "Failed to delete $group — no branches touched."
   fi
 
   local src admin
